@@ -1,0 +1,98 @@
+name: XAVENTAHRA APK Builder
+run-name: Build ${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_type:
+        description: Project type
+        required: true
+        type: choice
+        options:
+          - flutter
+          - android
+      archive_path:
+        description: ZIP path inside repository
+        required: true
+        type: string
+      build_id:
+        description: Build identifier
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Extract project
+        shell: bash
+        env:
+          ARCHIVE_PATH: ${{ inputs.archive_path }}
+        run: |
+          set -euo pipefail
+          test -f "$ARCHIVE_PATH"
+          mkdir -p work
+          unzip -q "$ARCHIVE_PATH" -d work
+          find work -maxdepth 4 -type f | head -80
+
+      - name: Set up Flutter
+        if: inputs.project_type == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build APK
+        shell: bash
+        env:
+          PROJECT_TYPE: ${{ inputs.project_type }}
+        run: |
+          set -euo pipefail
+          if [ -f "work/pubspec.yaml" ]; then
+            PROJECT="work"
+          else
+            PROJECT="$(find work -name pubspec.yaml -print -quit | xargs -r dirname)"
+          fi
+          if [ "$PROJECT_TYPE" = "flutter" ]; then
+            test -n "$PROJECT"
+            cd "$PROJECT"
+            flutter pub get
+            flutter build apk --release
+          else
+            GRADLE="$(find work -name gradlew -type f -print -quit)"
+            if [ -z "$GRADLE" ]; then
+              echo "gradlew tidak ditemukan dalam ZIP."
+              exit 1
+            fi
+            cd "$(dirname "$GRADLE")"
+            chmod +x ./gradlew
+            ./gradlew assembleRelease
+          fi
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          find work -type f -name "*.apk" -exec cp {} output/ \;
+          test -n "$(find output -name '*.apk' -print -quit)"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.build_id }}
+          path: output/*.apk
+          if-no-files-found: error
+          retention-days: 3
